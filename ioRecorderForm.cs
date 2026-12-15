@@ -348,10 +348,10 @@ namespace ioRecord
                                 Environment.NewLine + captureFailure.GetBaseException().Message);
 						_recordingAudioFinishing = false;
 					}
-					TryCleanupRecordingSources();
-				}
 					if (!saveAudio.Checked && captureFailure != null)
 					    MessageBox.Show("Audio capture reported an error: " + captureFailure.GetBaseException().Message);
+					TryCleanupRecordingSources();
+				}
                 catch (Exception ex) {
                     if (saveAudio.Checked)
                         _recordingCleanupBase = null; // Preserve source WAVs if finalization failed.
