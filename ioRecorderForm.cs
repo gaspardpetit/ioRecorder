@@ -173,9 +173,9 @@ namespace ioRecord
                 record_Click(recordingStopButton, EventArgs.Empty);
             }
 
-            if (_playbackCapture != null)
+            if (_audioPlayer != null && (_playbackCapture != null || _transcriptPlayback != null))
             {
-                _playbackCapture.PauseCapture();
+                _playbackCapture?.PauseCapture();
                 StopPlaybackAndCompleteTranscript();
             }
         }
