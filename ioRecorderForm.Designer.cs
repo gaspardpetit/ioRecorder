@@ -13,7 +13,12 @@
 		/// <param name="disposing">true if managed resources should be disposed; otherwise, false.</param>
 		protected override void Dispose(bool disposing)
 		{
-			if (disposing) StopPlayback();
+			if (disposing)
+            {
+                Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;
+                StopPlayback();
+            }
 			if (disposing && (components != null))
 			{
 				components.Dispose();

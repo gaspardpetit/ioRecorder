@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
+using Microsoft.Win32;
 using System.Windows.Forms;
 using ioRecord;
 using NAudio.CoreAudioApi;
@@ -146,9 +147,44 @@ namespace ioRecord
 			};
 		}
 
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend) StopForSystemEvent(screenLocked: false);
+        }
+
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock) StopForSystemEvent(screenLocked: true);
+        }
+
+        private void StopForSystemEvent(bool screenLocked)
+        {
+            if (Disposing || IsDisposed || !IsHandleCreated) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke((Action)(() => StopForSystemEvent(screenLocked)));
+                return;
+            }
+
+            if (screenLocked && !stopOnScreenLock.Checked) return;
+            if (_ioRecorder.IsRecording && recordingStopButton.Enabled)
+            {
+                _ioRecorder.PauseCapture();
+                record_Click(recordingStopButton, EventArgs.Empty);
+            }
+
+            if (_playbackCapture != null)
+            {
+                _playbackCapture.PauseCapture();
+                StopPlayback(false);
+            }
+        }
+
 		private void AudioRecorder_Load(object sender, EventArgs e)
 		{
 			RefreshAudioDevices();
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
 		}
 
 		private void RefreshAudioDevices()
