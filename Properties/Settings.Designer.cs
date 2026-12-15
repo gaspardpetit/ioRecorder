@@ -49,6 +49,10 @@ namespace ioRecord.Properties {
 
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool StopOnScreenLock { get { return (bool)this["StopOnScreenLock"]; } set { this["StopOnScreenLock"] = value; } }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
         public bool EnableTranscript { get { return (bool)this["EnableTranscript"]; } set { this["EnableTranscript"] = value; } }
 
         [global::System.Configuration.UserScopedSettingAttribute()]

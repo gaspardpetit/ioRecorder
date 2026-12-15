@@ -183,6 +183,11 @@ namespace ioRecord
                 }
             }
 
+            public void Checkpoint()
+            {
+                lock (gate) writer.Flush();
+            }
+
             public void Stop(long finalElapsedTicks)
             {
                 capture.StopRecording();
@@ -321,6 +326,8 @@ namespace ioRecord
             var failures = new List<Exception>();
             lock (transcriptGate)
             {
+                CheckpointSource(_loopbackCapture, failures);
+                CheckpointSource(_inputCapture, failures);
                 StopSource(_loopbackCapture, endTicks, failures);
                 StopSource(_inputCapture, endTicks, failures);
                 captureComplete = true;
@@ -335,6 +342,12 @@ namespace ioRecord
             }
             if (failures.Count == 0) return null;
             return failures.Count == 1 ? failures[0] : new AggregateException(failures);
+        }
+
+        private static void CheckpointSource(CaptureFile source, List<Exception> failures)
+        {
+            try { source?.Checkpoint(); }
+            catch (Exception ex) { failures.Add(ex.GetBaseException()); }
         }
 
         private static void StopSource(CaptureFile source, long endTicks, List<Exception> failures)

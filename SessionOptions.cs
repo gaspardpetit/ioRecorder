@@ -16,6 +16,7 @@ namespace ioRecord
 
         private CheckBox saveAudio;
         private CheckBox diagnosticLogging;
+        private CheckBox stopOnScreenLock;
         private CheckBox englishLanguage;
         private CheckBox frenchLanguage;
         private Label languageLabel;
@@ -117,12 +118,14 @@ namespace ioRecord
             compressToMP3.Location = new Point(195, 56);
             diagnosticLogging = new ThemedCheckBox { Text = "Diagnostic logging", AutoSize = true,
                 Location = new Point(350, 56) };
+            stopOnScreenLock = new ThemedCheckBox { Text = "Stop recording on screen lock", AutoSize = true,
+                Location = new Point(490, 56) };
             refreshDevicesButton = new ThemedButton {
                 Text = "Refresh devices", Location = new Point(445, 23), Size = new Size(118, 23)
             };
             refreshDevicesButton.Click += (s, e) => RefreshAudioDevices();
             foreach (Control control in new Control[] { label3, browseLocationTextBox,
-                browseButton, openButton, compressToMP3, diagnosticLogging }) generalSettingsGroup.Controls.Add(control);
+                browseButton, openButton, compressToMP3, diagnosticLogging, stopOnScreenLock }) generalSettingsGroup.Controls.Add(control);
             playbackSettingsGroup.Controls.Add(refreshDevicesButton);
 
             Controls.Add(saveAudio);
@@ -148,6 +151,7 @@ namespace ioRecord
             saveAudio.Checked = settings.SaveAudio;
             compressToMP3.Checked = settings.CompressMp3;
             diagnosticLogging.Checked = settings.DiagnosticLogging;
+            stopOnScreenLock.Checked = settings.StopOnScreenLock;
             englishLanguage.Checked = settings.EnglishLanguage;
             frenchLanguage.Checked = settings.FrenchLanguage;
             transcriptMode.SelectedIndex = settings.TranscriptMode >= 0 && settings.TranscriptMode < transcriptMode.Items.Count
@@ -171,6 +175,7 @@ namespace ioRecord
             settings.SaveAudio = saveAudio.Checked;
             settings.CompressMp3 = compressToMP3.Checked;
             settings.DiagnosticLogging = diagnosticLogging.Checked;
+            settings.StopOnScreenLock = stopOnScreenLock.Checked;
             settings.EnableTranscript = enableTranscript.Checked;
             settings.EnglishLanguage = englishLanguage.Checked;
             settings.FrenchLanguage = frenchLanguage.Checked;
