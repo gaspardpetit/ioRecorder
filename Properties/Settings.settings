@@ -11,6 +11,7 @@
     <Setting Name="SaveAudio" Type="System.Boolean" Scope="User"><Value Profile="(Default)">False</Value></Setting>
     <Setting Name="CompressMp3" Type="System.Boolean" Scope="User"><Value Profile="(Default)">True</Value></Setting>
     <Setting Name="DiagnosticLogging" Type="System.Boolean" Scope="User"><Value Profile="(Default)">False</Value></Setting>
+    <Setting Name="StopOnScreenLock" Type="System.Boolean" Scope="User"><Value Profile="(Default)">False</Value></Setting>
     <Setting Name="EnableTranscript" Type="System.Boolean" Scope="User"><Value Profile="(Default)">False</Value></Setting>
     <Setting Name="EnglishLanguage" Type="System.Boolean" Scope="User"><Value Profile="(Default)">True</Value></Setting>
     <Setting Name="FrenchLanguage" Type="System.Boolean" Scope="User"><Value Profile="(Default)">True</Value></Setting>
