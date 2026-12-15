@@ -4,7 +4,6 @@ using NAudio.Wave;
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Windows.Forms;
 using System.IO;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -91,6 +90,8 @@ namespace ioRecord
             private readonly ManualResetEventSlim stopped = new ManualResetEventSlim(false);
             private readonly byte[] silence = new byte[16384];
             private long framesWritten;
+            private long lastCheckpoint;
+            private bool closed;
             private Exception error;
             public long FirstBufferMilliseconds { get; private set; } = -1;
             public long BuffersReceived { get; private set; }
@@ -129,7 +130,7 @@ namespace ioRecord
             {
                 lock (gate)
                 {
-                    if (error != null || args.BytesRecorded == 0 || !clock.IsRunning) return;
+                    if (closed || error != null || args.BytesRecorded == 0 || !clock.IsRunning) return;
                     try
                     {
                         long now = clock.ElapsedTicks;
@@ -147,6 +148,11 @@ namespace ioRecord
                             framesWritten += packetFrames;
                         }
                         BuffersReceived++;
+                        if (now - lastCheckpoint >= Stopwatch.Frequency)
+                        {
+                            writer.Flush();
+                            lastCheckpoint = now;
+                        }
                         setLevel(mutePacket ? 0 : GetSoundLevel(args.Buffer, args.BytesRecorded, Format.BitsPerSample));
                     }
                     catch (Exception ex) { error = ex; }
@@ -155,8 +161,12 @@ namespace ioRecord
 
             private void OnRecordingStopped(object sender, StoppedEventArgs args)
             {
-                if (args.Exception != null) error = args.Exception;
-                stopped.Set();
+                lock (gate)
+                {
+                    if (closed) return;
+                    if (error == null) error = args.Exception;
+                    stopped.Set();
+                }
             }
 
             public void Start() => capture.StartRecording();
@@ -167,7 +177,7 @@ namespace ioRecord
                 {
                     long safeTicks = Math.Max(0, elapsedTicks - Stopwatch.Frequency / 2);
                     long safeFrame = (long)(safeTicks * (double)Format.SampleRate / Stopwatch.Frequency);
-                    WriteSilence(Math.Max(0, safeFrame - framesWritten));
+                    if (error == null) WriteSilence(Math.Max(0, safeFrame - framesWritten));
                     writer.Flush();
                     return framesWritten;
                 }
@@ -188,11 +198,18 @@ namespace ioRecord
 
             public void Dispose()
             {
-                capture.DataAvailable -= OnDataAvailable;
-                capture.RecordingStopped -= OnRecordingStopped;
-                capture.Dispose();
-                writer.Dispose();
-                stopped.Dispose();
+                try
+                {
+                    lock (gate)
+                    {
+                        closed = true;
+                        capture.DataAvailable -= OnDataAvailable;
+                        capture.RecordingStopped -= OnRecordingStopped;
+                        stopped.Dispose();
+                        writer.Dispose();
+                    }
+                }
+                finally { capture.Dispose(); }
             }
         }
 
@@ -295,39 +312,69 @@ namespace ioRecord
         public void PauseCapture() { if (IsRecording) _clock.Stop(); }
         public void ResumeCapture() { if (IsRecording) _clock.Start(); }
 
-        public void StopCapture()
+        public Exception StopCapture()
         {
-            if (!IsRecording) return;
+            if (!IsRecording) return null;
             IsRecording = false;
             _clock.Stop();
             long endTicks = _clock.ElapsedTicks;
-            Exception failure = null;
-            try { _loopbackCapture.Stop(endTicks); } catch (Exception ex) { failure = ex; }
-            if (_inputCapture != null)
-                try { _inputCapture.Stop(endTicks); } catch (Exception ex) { if (failure == null) failure = ex; }
-            try { if (DiagnosticLogging) WriteCaptureLog(endTicks, failure); }
-            finally
+            var failures = new List<Exception>();
+            lock (transcriptGate)
             {
-                lock (transcriptGate)
+                StopSource(_loopbackCapture, endTicks, failures);
+                StopSource(_inputCapture, endTicks, failures);
+                captureComplete = true;
+                try
                 {
-                    _loopbackCapture.Dispose();
-                    if (_inputCapture != null) _inputCapture.Dispose();
-                    _loopbackCapture = null;
-                    _inputCapture = null;
-                    captureComplete = true;
+                    if (DiagnosticLogging)
+                        WriteCaptureLog(endTicks, failures.Count == 0 ? null : new AggregateException(failures));
                 }
+                catch (Exception ex) { failures.Add(ex); }
+                _loopbackCapture = null;
+                _inputCapture = null;
             }
-            if (failure != null) throw new IOException("Recording failed; source WAV files were kept.", failure);
+            if (failures.Count == 0) return null;
+            return failures.Count == 1 ? failures[0] : new AggregateException(failures);
         }
 
-        public void FinishRecording(IProgress<double> progress)
+        private static void StopSource(CaptureFile source, long endTicks, List<Exception> failures)
         {
+            if (source == null) return;
+            try { source.Stop(endTicks); }
+            catch (Exception ex) { failures.Add(ex.GetBaseException()); }
+            try { source.Dispose(); }
+            catch (Exception ex) { failures.Add(ex.GetBaseException()); }
+        }
+
+        public string FinishRecording(IProgress<double> progress)
+        {
+            string wavePath = _outputFilePath + ".wav";
+            string pendingWave = _outputFilePath + ".saving.wav";
             if (outputOnly)
-                ConvertLoopbackFile(_outputFilePath + ".loopback.wav",
-                    _outputFilePath + (_encodeToMP3 ? ".mp3" : ".wav"), progress);
+                File.Copy(_outputFilePath + ".loopback.wav", pendingWave);
             else
                 MixAudioFiles(_outputFilePath + ".input.wav", _outputFilePath + ".loopback.wav",
-                    _outputFilePath + (_encodeToMP3 ? ".mp3" : ".wav"), progress);
+                    pendingWave, _encodeToMP3 ? null : progress);
+            File.Move(pendingWave, wavePath);
+            if (!_encodeToMP3)
+            {
+                progress?.Report(100);
+                return wavePath;
+            }
+
+            string mp3Path = _outputFilePath + ".mp3";
+            string pendingMp3 = _outputFilePath + ".saving.mp3";
+            try
+            {
+                EncodeMp3(wavePath, pendingMp3, progress);
+                File.Move(pendingMp3, mp3Path);
+            }
+            catch (Exception ex)
+            {
+                throw new IOException("MP3 encoding failed. Audio was saved to " + wavePath, ex);
+            }
+            File.Delete(wavePath);
+            return mp3Path;
         }
 
         public void FeedLiveTranscript(Stream destination, CancellationToken cancellation)
@@ -491,15 +538,9 @@ namespace ioRecord
             return count;
         }
 
-        private static void ConvertLoopbackFile(string sourcePath, string outputPath, IProgress<double> progress)
+        private static void EncodeMp3(string sourcePath, string outputPath, IProgress<double> progress)
         {
             progress?.Report(0);
-            if (outputPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
-            {
-                File.Copy(sourcePath, outputPath, false);
-                progress?.Report(100);
-                return;
-            }
             using (var reader = new WaveFileReader(sourcePath))
             using (var writer = new LameMP3FileWriter(outputPath, reader.WaveFormat, LAMEPreset.VBR_90))
             {
@@ -533,30 +574,23 @@ namespace ioRecord
 
                     // Ensure both files have the same bit depth and number of channels, resample if needed
                     if (bitsPerSample != loopbackReader.WaveFormat.BitsPerSample || channels != loopbackReader.WaveFormat.Channels)
-                    {
-                        MessageBox.Show("Input and loopback files must have the same bit depth and number of channels.");
-                        return;
-                    }
+                        throw new InvalidDataException("The source formats do not match.");
 
-                    // Create resampler for input and loopback files if necessary
-                    using (var inputResampler = new MediaFoundationResampler(inputReader, new WaveFormat(sampleRate, bitsPerSample, channels)))
-                    using (var loopbackResampler = new MediaFoundationResampler(loopbackReader, new WaveFormat(sampleRate, bitsPerSample, channels)))
+                    WaveFormat format = new WaveFormat(sampleRate, bitsPerSample, channels);
+                    if (totalFrames == 0) throw new InvalidDataException("The source WAV files contain no audio frames.");
+                    using (var writer = new WaveFileWriter(outputFileName, format))
                     {
-                        inputResampler.ResamplerQuality = 60;
-                        loopbackResampler.ResamplerQuality = 60;
-
-                        if (outputFileName.EndsWith(".mp3"))
-                        {
-                            WaveFormat format = new WaveFormat(sampleRate, bitsPerSample, channels);
-                            using (var writer = new LameMP3FileWriter(outputFileName, format, LAMEPreset.VBR_90))
-                                MixBuffered(writer, inputResampler, loopbackResampler, format, totalFrames, progress);
-                        }
+                        if (inputReader.WaveFormat.Equals(format) && loopbackReader.WaveFormat.Equals(format))
+                            MixBuffered(writer, inputReader, loopbackReader, format, totalFrames, progress);
                         else
                         {
-                            // Create mixed WAV file
-                            WaveFormat format = new WaveFormat(sampleRate, bitsPerSample, channels);
-                            using (var writer = new WaveFileWriter(outputFileName, format))
+                            using (var inputResampler = new MediaFoundationResampler(inputReader, format))
+                            using (var loopbackResampler = new MediaFoundationResampler(loopbackReader, format))
+                            {
+                                inputResampler.ResamplerQuality = 60;
+                                loopbackResampler.ResamplerQuality = 60;
                                 MixBuffered(writer, inputResampler, loopbackResampler, format, totalFrames, progress);
+                            }
                         }
                     }
                 }

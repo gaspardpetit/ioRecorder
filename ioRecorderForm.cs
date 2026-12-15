@@ -287,10 +287,10 @@ namespace ioRecord
 					try
 					{
 						if (_ioRecorder.IsRecording) await Task.Run(() => _ioRecorder.StopCapture());
-						DeleteSourceFiles(captureFilePath);
+						if (!saveAudio.Checked) DeleteSourceFiles(captureFilePath);
 					}
 					catch { }
-					MessageBox.Show("Could not start recording: " + ex.Message);
+					MessageBox.Show("Could not start recording: " + ex.Message + (saveAudio.Checked ? Environment.NewLine + "Capture file base path: " + captureFilePath : ""));
 					return;
 				}
 				if (_ioRecorder.IsRecording)
@@ -323,7 +323,7 @@ namespace ioRecord
 				muteButton.Enabled = false;
 				try
 				{
-                    await Task.Run(() => _ioRecorder.StopCapture());
+                    var captureFailure = await Task.Run(() => _ioRecorder.StopCapture());
 					_recordingStopped = true;
 					if (_transcriptPlayback != null) transcriptStatus.Text = "Finishing transcription…";
 					timer.Tick -= updateStatusTimer_Tick;
@@ -342,11 +342,16 @@ namespace ioRecord
 							compressionBar.Value = percent;
 							compressionStatus.Text = progressVerb + " " + percent + "%";
 						});
-						await Task.Run(() => _ioRecorder.FinishRecording(progress));
+						string savedPath = await Task.Run(() => _ioRecorder.FinishRecording(progress));
+                        if (captureFailure != null)
+                            MessageBox.Show("Audio capture reported an error. Available audio was saved to " + savedPath +
+                                Environment.NewLine + captureFailure.GetBaseException().Message);
 						_recordingAudioFinishing = false;
 					}
 					TryCleanupRecordingSources();
 				}
+					if (!saveAudio.Checked && captureFailure != null)
+					    MessageBox.Show("Audio capture reported an error: " + captureFailure.GetBaseException().Message);
                 catch (Exception ex) {
                     if (saveAudio.Checked)
                         _recordingCleanupBase = null; // Preserve source WAVs if finalization failed.
@@ -362,7 +367,8 @@ namespace ioRecord
                         try { TryCleanupRecordingSources(); } catch { }
                     }
                     MessageBox.Show("Recording or mixing failed: " + ex.Message +
-                        Environment.NewLine + ex.GetBaseException().Message);
+                        Environment.NewLine + ex.GetBaseException().Message + (saveAudio.Checked ?
+                        Environment.NewLine + "Source WAV base path: " + _sessionOutputBase : ""));
                 }
 				finally
 				{
@@ -644,21 +650,24 @@ namespace ioRecord
             playbackSaveStatus.Visible = true;
             try
             {
-                await Task.Run(() => capture.StopCapture());
+                var captureFailure = await Task.Run(() => capture.StopCapture());
                 var progress = new Progress<double>(value => {
                     if (IsDisposed) return;
                     int percent = (int)value;
                     playbackSaveBar.Value = percent;
                     playbackSaveStatus.Text = "Saving playback audio " + percent + "%";
                 });
-                await Task.Run(() => capture.FinishRecording(progress));
+                string savedPath = await Task.Run(() => capture.FinishRecording(progress));
+                if (!IsDisposed && captureFailure != null)
+                    MessageBox.Show("Audio capture reported an error. Available audio was saved to " + savedPath +
+                        Environment.NewLine + captureFailure.GetBaseException().Message);
                 DeleteSourceFiles(outputBase);
             }
             catch (Exception ex)
             {
-                if (!IsDisposed) MessageBox.Show("Could not save playback audio: " + ex.GetBaseException().Message +
+                if (!IsDisposed) MessageBox.Show("Could not save playback audio: " + ex.Message +
                     Environment.NewLine + (capture.DiagnosticLogging
-                        ? "Source WAV and capture log were kept." : "Source WAV was kept."));
+                        ? "Source WAV and capture log base path: " : "Source WAV base path: ") + outputBase);
             }
             finally
             {
