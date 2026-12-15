@@ -176,7 +176,7 @@ namespace ioRecord
             if (_playbackCapture != null)
             {
                 _playbackCapture.PauseCapture();
-                StopPlayback(false);
+                StopPlaybackAndCompleteTranscript();
             }
         }
 
@@ -596,6 +596,11 @@ namespace ioRecord
 		}
 
 		private void stopAudioButton_Click(object sender, EventArgs e)
+		{
+			StopPlaybackAndCompleteTranscript();
+		}
+
+		private void StopPlaybackAndCompleteTranscript()
 		{
 			if (_transcriptPlayback != null && _audioReader != null)
 			{

@@ -91,6 +91,7 @@ namespace ioRecord
             private readonly byte[] silence = new byte[16384];
             private long framesWritten;
             private long lastCheckpoint;
+            private long checkpointFrames;
             private bool closed;
             private Exception error;
             public long FirstBufferMilliseconds { get; private set; } = -1;
@@ -150,7 +151,7 @@ namespace ioRecord
                         BuffersReceived++;
                         if (now - lastCheckpoint >= Stopwatch.Frequency)
                         {
-                            writer.Flush();
+                            FlushWriter();
                             lastCheckpoint = now;
                         }
                         setLevel(mutePacket ? 0 : GetSoundLevel(args.Buffer, args.BytesRecorded, Format.BitsPerSample));
@@ -171,21 +172,32 @@ namespace ioRecord
 
             public void Start() => capture.StartRecording();
 
-            public long FlushForTranscript(long elapsedTicks)
+            public long FlushForTranscript(long elapsedTicks, out bool failed)
             {
                 lock (gate)
                 {
                     long safeTicks = Math.Max(0, elapsedTicks - Stopwatch.Frequency / 2);
                     long safeFrame = (long)(safeTicks * (double)Format.SampleRate / Stopwatch.Frequency);
-                    if (error == null) WriteSilence(Math.Max(0, safeFrame - framesWritten));
-                    writer.Flush();
-                    return framesWritten;
+                    try
+                    {
+                        if (error == null) WriteSilence(Math.Max(0, safeFrame - framesWritten));
+                        FlushWriter();
+                    }
+                    catch (Exception ex) { if (error == null) error = ex; }
+                    failed = error != null;
+                    return checkpointFrames;
                 }
             }
 
             public void Checkpoint()
             {
-                lock (gate) writer.Flush();
+                lock (gate) FlushWriter();
+            }
+
+            private void FlushWriter()
+            {
+                writer.Flush();
+                checkpointFrames = framesWritten;
             }
 
             public void Stop(long finalElapsedTicks)
@@ -401,19 +413,32 @@ namespace ioRecord
                 long nextSample = 0;
                 while (!cancellation.IsCancellationRequested)
                 {
+                    long inputFrames;
+                    long loopbackFrames;
                     long availableFrames;
                     bool done;
                     lock (transcriptGate)
                     {
                         done = captureComplete;
                         if (done)
-                            availableFrames = Math.Min((input.Length - inputDataOffset) / 4,
-                                (loopback.Length - loopbackDataOffset) / 4);
+                        {
+                            inputFrames = (input.Length - inputDataOffset) / 4;
+                            loopbackFrames = (loopback.Length - loopbackDataOffset) / 4;
+                            availableFrames = Math.Max(inputFrames, loopbackFrames);
+                        }
                         else
                         {
                             long ticks = _clock.ElapsedTicks;
-                            availableFrames = Math.Min(_inputCapture.FlushForTranscript(ticks),
-                                _loopbackCapture.FlushForTranscript(ticks));
+                            inputFrames = _inputCapture.FlushForTranscript(ticks, out bool inputFailed);
+                            loopbackFrames = _loopbackCapture.FlushForTranscript(ticks, out bool loopbackFailed);
+                            if (inputFailed && loopbackFailed)
+                                availableFrames = Math.Max(inputFrames, loopbackFrames);
+                            else if (inputFailed)
+                                availableFrames = loopbackFrames;
+                            else if (loopbackFailed)
+                                availableFrames = inputFrames;
+                            else
+                                availableFrames = Math.Min(inputFrames, loopbackFrames);
                         }
                     }
                     long availableSamples = Math.Max(0, (availableFrames - 1) * 16000 / 44100);
@@ -421,7 +446,7 @@ namespace ioRecord
                     {
                         int count = (int)Math.Min(1600, availableSamples - nextSample);
                         WriteTranscriptBlock(input, loopback, destination, nextSample, count,
-                            inputDataOffset, loopbackDataOffset);
+                            inputDataOffset, loopbackDataOffset, inputFrames, loopbackFrames);
                         nextSample += count;
                     }
                     else if (done) break;
@@ -431,15 +456,16 @@ namespace ioRecord
         }
 
         private static void WriteTranscriptBlock(FileStream input, FileStream loopback, Stream destination,
-            long firstSample, int sampleCount, long inputOffset, long loopbackOffset)
+            long firstSample, int sampleCount, long inputOffset, long loopbackOffset,
+            long inputFrames, long loopbackFrames)
         {
             long firstFrame = firstSample * 44100 / 16000;
             long lastFrame = (firstSample + sampleCount - 1) * 44100 / 16000 + 1;
             int bytes = checked((int)(lastFrame - firstFrame + 1) * 4);
             byte[] microphone = new byte[bytes];
             byte[] computer = new byte[bytes];
-            ReadExact(input, inputOffset + firstFrame * 4, microphone);
-            ReadExact(loopback, loopbackOffset + firstFrame * 4, computer);
+            ReadAvailableFrames(input, inputOffset, firstFrame, inputFrames, microphone);
+            ReadAvailableFrames(loopback, loopbackOffset, firstFrame, loopbackFrames, computer);
             byte[] mono = new byte[sampleCount * 2];
             for (int i = 0; i < sampleCount; i++)
             {
@@ -464,13 +490,17 @@ namespace ioRecord
             return (left + right) / 2;
         }
 
-        private static void ReadExact(FileStream stream, long position, byte[] buffer)
+        private static void ReadAvailableFrames(FileStream stream, long dataOffset, long firstFrame,
+            long availableFrames, byte[] buffer)
         {
-            stream.Position = position;
+            // The rest of the zero-initialized buffer is silence from the missing source.
+            int bytesToRead = (int)Math.Min(buffer.Length, Math.Max(0, availableFrames - firstFrame) * 4);
+            if (bytesToRead == 0) return;
+            stream.Position = dataOffset + firstFrame * 4;
             int count = 0;
-            while (count < buffer.Length)
+            while (count < bytesToRead)
             {
-                int read = stream.Read(buffer, count, buffer.Length - count);
+                int read = stream.Read(buffer, count, bytesToRead - count);
                 if (read == 0) throw new EndOfStreamException("Capture file ended while feeding the transcript.");
                 count += read;
             }
